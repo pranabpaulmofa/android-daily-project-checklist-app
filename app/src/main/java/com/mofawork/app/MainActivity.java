@@ -3,6 +3,7 @@ package com.mofawork.app;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.app.DatePickerDialog;
+import android.content.ActivityNotFoundException;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
@@ -10,6 +11,7 @@ import android.content.IntentFilter;
 import android.graphics.Paint;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
+import android.net.Uri;
 import android.os.Bundle;
 import android.text.InputType;
 import android.view.Gravity;
@@ -22,6 +24,11 @@ import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
+import android.widget.Toast;
+import java.io.FileNotFoundException;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
 import java.time.Clock;
 import java.time.LocalDate;
 import java.time.ZoneId;
@@ -40,6 +47,8 @@ public class MainActivity extends Activity {
     private static final DateTimeFormatter DAY_YEAR = DateTimeFormatter.ofPattern("EEE d MMM yyyy", Locale.ENGLISH);
     private static final DateTimeFormatter FULL = DateTimeFormatter.ofPattern("EEEE, d MMMM yyyy", Locale.ENGLISH);
     private static final DateTimeFormatter MONTH = DateTimeFormatter.ofPattern("MMMM yyyy", Locale.ENGLISH);
+
+    private static final int EXPORT = 1, RESTORE = 2;
 
     /** Replaced in tests to fix the date. */
     static Clock clock;
@@ -107,8 +116,16 @@ public class MainActivity extends Activity {
         root.setFitsSystemWindows(true);
 
         LinearLayout head = column();
-        head.setPadding(dp(20), dp(16), dp(20), dp(8));
-        head.addView(text(getString(R.string.app_name), 24, R.color.text, true));
+        head.setPadding(dp(20), dp(8), dp(20), dp(8));
+        LinearLayout titleRow = row();
+        titleRow.addView(text(getString(R.string.app_name), 24, R.color.text, true),
+                new LinearLayout.LayoutParams(0, WRAP, 1));
+        TextView backup = text("Backup", 15, R.color.accent, true);
+        backup.setGravity(Gravity.CENTER_VERTICAL | Gravity.END);
+        backup.setPadding(dp(16), 0, 0, 0);
+        backup.setOnClickListener(v -> showBackup());
+        titleRow.addView(backup, new LinearLayout.LayoutParams(WRAP, dp(48)));
+        head.addView(titleRow);
         dateLine = text("", 15, R.color.muted, false);
         head.addView(dateLine);
         root.addView(head);
@@ -389,6 +406,87 @@ public class MainActivity extends Activity {
             d.getDatePicker().setMinDate(earliest.atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli());
         }
         d.show();
+    }
+
+    // ---- Backup ----
+
+    private void showBackup() {
+        new AlertDialog.Builder(this)
+                .setTitle("Backup")
+                .setItems(new String[] {"Export my list to a file", "Restore my list from a file"}, (d, which) -> {
+                    if (which == 0) startExport();
+                    else startRestore();
+                })
+                .setNegativeButton("Cancel", null)
+                .show();
+    }
+
+    private void startExport() {
+        openPicker(new Intent(Intent.ACTION_CREATE_DOCUMENT)
+                .setType("application/json")
+                .putExtra(Intent.EXTRA_TITLE, "mofa-work-backup-" + now() + ".json"), EXPORT);
+    }
+
+    private void startRestore() {
+        // Any type: many file apps do not recognise .json and would grey the backup out.
+        openPicker(new Intent(Intent.ACTION_OPEN_DOCUMENT).setType("*/*"), RESTORE);
+    }
+
+    private void openPicker(Intent i, int request) {
+        try {
+            startActivityForResult(i.addCategory(Intent.CATEGORY_OPENABLE), request);
+        } catch (ActivityNotFoundException e) {
+            message("No file app found", "This phone has no app for choosing files.");
+        }
+    }
+
+    @Override protected void onActivityResult(int request, int result, Intent data) {
+        super.onActivityResult(request, result, data);
+        if (result != RESULT_OK || data == null || data.getData() == null) return;
+        if (request == EXPORT) export(data.getData());
+        else if (request == RESTORE) restore(data.getData());
+    }
+
+    private void export(Uri file) {
+        List<Project> all = store.all();
+        // "wt" empties the file first, in case an older, longer backup is being overwritten.
+        try (OutputStream out = getContentResolver().openOutputStream(file, "wt")) {
+            if (out == null) throw new FileNotFoundException();
+            out.write(Backup.write(all));
+        } catch (IOException | RuntimeException e) {
+            message("Backup not saved", "The file could not be written. Try another folder.");
+            return;
+        }
+        Toast.makeText(this, "Backup saved: " + count(all.size()), Toast.LENGTH_LONG).show();
+    }
+
+    private void restore(Uri file) {
+        List<Project> found;
+        try (InputStream in = getContentResolver().openInputStream(file)) {
+            if (in == null) throw new FileNotFoundException();
+            found = Backup.read(in);
+        } catch (IOException | RuntimeException e) {
+            message("Cannot restore", "This file is not a readable MOFA Work backup. Your list has not changed.");
+            return;
+        }
+        int current = store.all().size();
+        new AlertDialog.Builder(this)
+                .setTitle("Restore this backup?")
+                .setMessage("The backup has " + count(found.size()) + "."
+                        + (current == 0 ? "" : " It will replace the " + count(current) + " now in the app."))
+                .setPositiveButton("Restore", (d, w) -> {
+                    store.replaceAll(found);
+                    refresh();
+                    Toast.makeText(this, "Restored " + count(found.size()), Toast.LENGTH_LONG).show();
+                })
+                .setNegativeButton("Cancel", null)
+                .show();
+    }
+
+    private static String count(int n) { return n + (n == 1 ? " project" : " projects"); }
+
+    private void message(String title, String body) {
+        new AlertDialog.Builder(this).setTitle(title).setMessage(body).setPositiveButton("OK", null).show();
     }
 
     // ---- Small view helpers ----

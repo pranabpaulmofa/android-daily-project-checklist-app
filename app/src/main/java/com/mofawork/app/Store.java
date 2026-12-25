@@ -47,6 +47,19 @@ class Store extends SQLiteOpenHelper {
         else db.update("project", v, "id = ?", new String[] {Long.toString(p.id)});
     }
 
+    /** Swaps the whole list. If anything fails, the old list stays. */
+    void replaceAll(List<Project> projects) {
+        SQLiteDatabase db = getWritableDatabase();
+        db.beginTransaction();
+        try {
+            db.delete("project", null, null);
+            for (Project p : projects) save(p);
+            db.setTransactionSuccessful();
+        } finally {
+            db.endTransaction();
+        }
+    }
+
     void delete(Project p) {
         getWritableDatabase().delete("project", "id = ?", new String[] {Long.toString(p.id)});
     }

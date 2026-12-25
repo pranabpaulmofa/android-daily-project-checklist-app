@@ -111,6 +111,71 @@ public class ScreenTest {
         assertNull(find(root(), "Visa file"));
     }
 
+    private void pick(String choice, File f) {
+        find(root(), "Backup").performClick();
+        android.widget.ListView menu = dialog().getListView();
+        int at = choice.equals("Export") ? 0 : 1;
+        assertTrue(menu.getAdapter().getItem(at).toString().startsWith(choice));
+        Shadows.shadowOf(menu).performItemClick(at);
+        ShadowLooper.idleMainLooper();
+        android.content.Intent asked = Shadows.shadowOf(c.get()).getNextStartedActivityForResult().intent;
+        assertEquals(at == 0 ? android.content.Intent.ACTION_CREATE_DOCUMENT
+                : android.content.Intent.ACTION_OPEN_DOCUMENT, asked.getAction());
+        Shadows.shadowOf(c.get()).receiveResult(asked, android.app.Activity.RESULT_OK,
+                new android.content.Intent().setData(android.net.Uri.fromFile(f)));
+        ShadowLooper.idleMainLooper();
+    }
+    private String everything() {
+        StringBuilder b = new StringBuilder();
+        try (Store s = new Store(RuntimeEnvironment.getApplication())) {
+            for (Project p : s.all()) b.append(p.name + "|" + p.note + "|" + p.planned + "|" + p.doneOn + "\n");
+        }
+        return b.toString();
+    }
+
+    @Test public void exportThenRestore() throws Exception {
+        sample();
+        seed("\u09ad\u09bf\u09b8\u09be \"file\"", "line 1\nline 2", "2026-06-12", "2026-06-10");
+        String before = everything();
+        open("2026-06-10");
+        File f = File.createTempFile("backup", ".json");
+        java.nio.file.Files.write(f.toPath(), new byte[50000]); // an older, longer file
+        pick("Export", f);
+
+        try (Store s = new Store(RuntimeEnvironment.getApplication())) { s.replaceAll(new java.util.ArrayList<>()); }
+        seed("Added later", "", "2026-06-10", null);
+        String later = everything();
+
+        pick("Restore", f);
+        dialog().getButton(AlertDialog.BUTTON_NEGATIVE).performClick();
+        assertEquals("cancel changes nothing", later, everything());
+        pick("Restore", f);
+        shot(dialog().getWindow().getDecorView(), "restore.png");
+        dialog().getButton(AlertDialog.BUTTON_POSITIVE).performClick();
+        ShadowLooper.idleMainLooper();
+        assertEquals(before, everything());
+        assertNotNull(find(root(), "3 days late"));
+        assertNull(find(root(), "Added later"));
+    }
+
+    @Test public void damagedBackupChangesNothing() throws Exception {
+        seed("Keep me", "", "2026-06-10", null);
+        String before = everything();
+        open("2026-06-10");
+        String good = new String(Backup.write(new Store(RuntimeEnvironment.getApplication()).all()), "UTF-8");
+        for (String bad : new String[] {"", "hello", "{}", good.substring(0, good.length() - 5),
+                good.replace("2026-06-10", "2026-99-10"), good.replace("\"version\": 1", "\"version\": 2")}) {
+            assertNotEquals(good, bad);
+            File f = File.createTempFile("bad", ".json");
+            java.nio.file.Files.write(f.toPath(), bad.getBytes("UTF-8"));
+            pick("Restore", f);
+            assertNull("no restore offered", find(dialog().getWindow().getDecorView(), "Restore this backup?"));
+            assertNotNull(find(dialog().getWindow().getDecorView(), "Your list has not changed"));
+            dialog().dismiss();
+            assertEquals(before, everything());
+        }
+    }
+
     private void sample() {
         seed("Visa waiver agreement draft", "File 114, waiting for legal wing", "2026-06-07", null);
         seed("Reply to embassy letter", "", "2026-06-10", null);
