@@ -10,6 +10,7 @@ MOFA Work: a simple Android checklist for projects, organised by date.
 - **Linked steps:** a project step can be sent to a day's checklist. Finishing it in either place finishes it in both.
 - **Updates:** dated notes on each step keep a history of what happened.
 - **Urgent entries, search, morning reminder and a weekly backup reminder.**
+- Slide left or right to move between Dashboard, Day and Projects.
 - Entries stay on the phone unless you export them. The only permissions are for the reminder; there is no internet access.
 
 Weeks run Sunday to Saturday (`FIRST_DAY_OF_WEEK` in `Periods.java`). Needs Android 8 or newer.

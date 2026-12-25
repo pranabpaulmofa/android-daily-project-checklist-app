@@ -458,6 +458,59 @@ public class ScreenTest {
         assertThrows(java.io.IOException.class, () -> Backup.read(new java.io.ByteArrayInputStream(twice.getBytes("UTF-8"))));
     }
 
+    /** A real touch, delivered through the whole window. Slow means no fling. */
+    private void drag(float fromX, float fromY, float dx, float dy, long ms, boolean lift) {
+        long t = android.os.SystemClock.uptimeMillis();
+        for (int i = 0; i <= 10; i++) {
+            int action = i == 0 ? android.view.MotionEvent.ACTION_DOWN : android.view.MotionEvent.ACTION_MOVE;
+            touch(t, t + ms * i / 10, action, fromX + dx * i / 10, fromY + dy * i / 10);
+        }
+        touch(t, t + ms, lift ? android.view.MotionEvent.ACTION_UP : android.view.MotionEvent.ACTION_CANCEL, fromX + dx, fromY + dy);
+        ShadowLooper.idleMainLooper(1, java.util.concurrent.TimeUnit.SECONDS);
+    }
+    private void touch(long down, long now, int action, float x, float y) {
+        android.view.MotionEvent e = android.view.MotionEvent.obtain(down, now, action, x, y, 0);
+        root().dispatchTouchEvent(e);
+        e.recycle();
+    }
+    private String tab() {
+        for (String s : new String[] {"Dashboard", "Day", "Projects"}) if (exact(root(), s).isSelected()) return s;
+        return "none";
+    }
+
+    @Test public void slidingChangesTabs() {
+        sample(); open("2026-06-10");
+        ShadowLooper.idleMainLooper();
+        android.widget.ScrollView sv = (android.widget.ScrollView) exact(root(), "Weekly (priority)").getParent().getParent().getParent().getParent();
+        View page = sv.getChildAt(0);
+        String before = everything();
+        drag(600, 900, 400, 0, 200, true); assertEquals("nothing left of Dashboard", "Dashboard", tab());
+        assertEquals(0, page.getTranslationX(), 0);
+        drag(600, 900, -100, 0, 2000, true); assertEquals("too short and slow", "Dashboard", tab());
+        drag(600, 900, -500, 0, 200, false); assertEquals("cancelled by the system", "Dashboard", tab());
+        drag(500, 1200, -60, -600, 300, true); assertEquals("mostly vertical", "Dashboard", tab());
+        assertTrue("still scrolls", sv.getScrollY() > 0);
+        drag(600, 900, -500, 40, 2000, true); assertEquals("Day", tab());
+        assertEquals("starts at the top", 0, sv.getScrollY());
+        assertEquals(0, page.getTranslationX(), 0);
+        // From the empty space below a short list, and with a quick short flick.
+        drag(600, 1400, -200, 0, 60, true); assertEquals("Projects", tab());
+        assertNotNull(find(root(), "Add project"));
+        drag(600, 1400, -500, 0, 200, true); assertEquals("nothing right of Projects", "Projects", tab());
+        drag(200, 1400, 500, 0, 200, true); assertEquals("Day", tab());
+        // Starting on a tick box must not tick it.
+        View box = find(root(), "Reply to embassy letter, not done");
+        int[] at = new int[2]; box.getLocationInWindow(at);
+        drag(at[0] + 20, at[1] + 20, 500, 0, 200, true); assertEquals("Dashboard", tab());
+        assertEquals(before, everything());
+        // An ordinary tap still works.
+        box = find(root(), "Reply to embassy letter, not done");
+        box.getLocationInWindow(at);
+        drag(at[0] + 20, at[1] + 20, 0, 0, 50, true);
+        assertNotNull(find(root(), "Reply to embassy letter, done"));
+        tap(root(), "Search"); drag(600, 1400, -500, 0, 200, true); assertEquals("none", tab());
+    }
+
     private Work only() {
         try (Store s = new Store(RuntimeEnvironment.getApplication())) { return s.works().get(0); }
     }

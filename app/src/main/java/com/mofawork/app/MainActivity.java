@@ -180,7 +180,12 @@ public class MainActivity extends Activity {
         }
         root.addView(tabs);
 
-        scroll = new ScrollView(this);
+        scroll = new SwipeScrollView(this, new SwipeScrollView.Pages() {
+            @Override public boolean has(int by) {
+                return screen != SEARCH && screen + by >= DASHBOARD && screen + by <= WORK;
+            }
+            @Override public void open(int by) { openTab(screen + by); }
+        });
         content = column();
         content.setPadding(dp(16), 0, dp(16), dp(16));
         scroll.addView(content);
@@ -209,14 +214,18 @@ public class MainActivity extends Activity {
         TextView t = text(label, 15, R.color.text, true);
         t.setGravity(Gravity.CENTER);
         t.setOnClickListener(v -> {
-            if (shows == DAY_VIEW && screen != DAY_VIEW) openDay = today;
             // Tapping the open Projects tab again goes back to its list.
             if (shows == WORK && screen == WORK) work.openId = 0;
-            screen = shows;
-            refresh();
-            scroll.scrollTo(0, 0);
+            openTab(shows);
         });
         return t;
+    }
+
+    private void openTab(int shows) {
+        if (shows == DAY_VIEW && screen != DAY_VIEW) openDay = today;
+        screen = shows;
+        refresh();
+        scrollToTop();
     }
 
     private void styleTab(TextView t, boolean selected) {
