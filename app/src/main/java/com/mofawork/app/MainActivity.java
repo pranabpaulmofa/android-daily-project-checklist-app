@@ -56,8 +56,10 @@ public class MainActivity extends Activity {
     private Store store;
     private LocalDate today;
     private LocalDate openDay;
-    private boolean dayView;
-    private TextView dateLine, dashboardTab, dayTab;
+    private static final int DASHBOARD = 0, DAY_VIEW = 1, WORK = 2;
+    private int screen = DASHBOARD;
+    private WorkScreen work;
+    private TextView dateLine, dashboardTab, dayTab, workTab, addButton;
     private LinearLayout content;
     private ScrollView scroll;
 
@@ -74,10 +76,12 @@ public class MainActivity extends Activity {
     @Override protected void onCreate(Bundle saved) {
         super.onCreate(saved);
         store = new Store(this);
+        work = new WorkScreen(this, store);
         today = now();
         openDay = today;
         if (saved != null) {
-            dayView = saved.getBoolean("dayView");
+            screen = saved.getInt("screen");
+            work.openId = saved.getLong("openWork");
             openDay = LocalDate.parse(saved.getString("openDay"));
         }
         setContentView(buildFrame());
@@ -85,7 +89,8 @@ public class MainActivity extends Activity {
 
     @Override protected void onSaveInstanceState(Bundle out) {
         super.onSaveInstanceState(out);
-        out.putBoolean("dayView", dayView);
+        out.putInt("screen", screen);
+        out.putLong("openWork", work.openId);
         out.putString("openDay", openDay.toString());
     }
 
@@ -102,6 +107,16 @@ public class MainActivity extends Activity {
     @Override protected void onStop() {
         unregisterReceiver(dateChanged);
         super.onStop();
+    }
+
+    @Override public void onBackPressed() {
+        if (screen == WORK && work.openId != 0) {
+            work.openId = 0;
+            refresh();
+            scrollToTop();
+        } else {
+            super.onBackPressed();
+        }
     }
 
     @Override protected void onDestroy() {
@@ -132,12 +147,16 @@ public class MainActivity extends Activity {
 
         LinearLayout tabs = row();
         tabs.setPadding(dp(16), dp(4), dp(16), dp(8));
-        dashboardTab = tab("Dashboard", false);
-        dayTab = tab("Day", true);
+        dashboardTab = tab("Dashboard", DASHBOARD);
+        dayTab = tab("Day", DAY_VIEW);
+        workTab = tab("Work details", WORK);
         tabs.addView(dashboardTab, new LinearLayout.LayoutParams(0, dp(48), 1));
-        LinearLayout.LayoutParams second = new LinearLayout.LayoutParams(0, dp(48), 1);
-        second.setMarginStart(dp(8));
-        tabs.addView(dayTab, second);
+        for (TextView t : new TextView[] {dayTab, workTab}) {
+            // "Work details" is the longest label, so its tab is a little wider.
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(48), t == workTab ? 1.2f : 0.7f);
+            lp.setMarginStart(dp(8));
+            tabs.addView(t, lp);
+        }
         root.addView(tabs);
 
         scroll = new ScrollView(this);
@@ -146,22 +165,27 @@ public class MainActivity extends Activity {
         scroll.addView(content);
         root.addView(scroll, new LinearLayout.LayoutParams(FILL, 0, 1));
 
-        TextView add = text("Add project", 16, R.color.on_accent, true);
-        add.setGravity(Gravity.CENTER);
-        add.setBackground(rounded(R.color.accent, 0));
-        add.setOnClickListener(v -> edit(null));
+        addButton = text("Add project", 16, R.color.on_accent, true);
+        addButton.setGravity(Gravity.CENTER);
+        addButton.setBackground(rounded(R.color.accent, 0));
+        addButton.setOnClickListener(v -> {
+            if (screen == WORK) work.add();
+            else edit(null);
+        });
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(FILL, dp(52));
         lp.setMargins(dp(16), dp(8), dp(16), dp(12));
-        root.addView(add, lp);
+        root.addView(addButton, lp);
         return root;
     }
 
-    private TextView tab(String label, boolean showsDay) {
+    private TextView tab(String label, int shows) {
         TextView t = text(label, 15, R.color.text, true);
         t.setGravity(Gravity.CENTER);
         t.setOnClickListener(v -> {
-            if (showsDay && !dayView) openDay = today;
-            dayView = showsDay;
+            if (shows == DAY_VIEW && screen != DAY_VIEW) openDay = today;
+            // Tapping the open Work details tab again goes back to its list.
+            if (shows == WORK && screen == WORK) work.openId = 0;
+            screen = shows;
             refresh();
             scroll.scrollTo(0, 0);
         });
@@ -174,16 +198,32 @@ public class MainActivity extends Activity {
         t.setBackground(selected ? rounded(R.color.accent, 0) : rounded(R.color.card, R.color.line));
     }
 
-    private void refresh() {
+    LocalDate today() { return today; }
+
+    String shortDate(LocalDate d) { return d.format(d.getYear() == today.getYear() ? DAY : DAY_YEAR); }
+
+    void scrollToTop() { scroll.scrollTo(0, 0); }
+
+    void scrollTo(int y) { scroll.smoothScrollTo(0, y); }
+
+    void refresh() {
         LocalDate previous = today;
         today = now();
         if (openDay.equals(previous)) openDay = today;
         dateLine.setText(today.format(FULL));
-        styleTab(dashboardTab, !dayView);
-        styleTab(dayTab, dayView);
+        styleTab(dashboardTab, screen == DASHBOARD);
+        styleTab(dayTab, screen == DAY_VIEW);
+        styleTab(workTab, screen == WORK);
+        addButton.setText(screen == WORK ? work.addLabel() : "Add project");
         content.removeAllViews();
+        if (screen == WORK) {
+            work.show(content);
+            // Opening a project that was deleted falls back to the list, so the label may have changed.
+            addButton.setText(work.addLabel());
+            return;
+        }
         List<Project> all = store.all();
-        if (dayView) showDay(all);
+        if (screen == DAY_VIEW) showDay(all);
         else showDashboard(all);
     }
 
@@ -243,7 +283,7 @@ public class MainActivity extends Activity {
         label.setPadding(0, dp(10), 0, 0);
         label.setOnClickListener(v -> {
             openDay = e.getKey();
-            dayView = true;
+            screen = DAY_VIEW;
             refresh();
             scroll.scrollTo(0, 0);
         });
@@ -330,7 +370,7 @@ public class MainActivity extends Activity {
     private void edit(Project existing) {
         Project p = existing != null ? existing : new Project();
         LocalDate start = existing != null ? existing.day(today)
-                : dayView && openDay.isAfter(today) ? openDay : today;
+                : screen == DAY_VIEW && openDay.isAfter(today) ? openDay : today;
         LocalDate[] chosen = {start};
 
         LinearLayout form = column();
@@ -386,13 +426,17 @@ public class MainActivity extends Activity {
     }
 
     private void confirmDelete(Project p) {
+        confirm("Delete this project?", p.name, () -> {
+            store.delete(p);
+            refresh();
+        });
+    }
+
+    void confirm(String question, String about, Runnable delete) {
         new AlertDialog.Builder(this)
-                .setTitle("Delete this project?")
-                .setMessage(p.name)
-                .setPositiveButton("Delete", (d, w) -> {
-                    store.delete(p);
-                    refresh();
-                })
+                .setTitle(question)
+                .setMessage(about)
+                .setPositiveButton("Delete", (d, w) -> delete.run())
                 .setNegativeButton("Cancel", null)
                 .show();
     }
@@ -413,7 +457,7 @@ public class MainActivity extends Activity {
     private void showBackup() {
         new AlertDialog.Builder(this)
                 .setTitle("Backup")
-                .setItems(new String[] {"Export my list to a file", "Restore my list from a file"}, (d, which) -> {
+                .setItems(new String[] {"Export everything to a file", "Restore from a file"}, (d, which) -> {
                     if (which == 0) startExport();
                     else startRestore();
                 })
@@ -449,41 +493,48 @@ public class MainActivity extends Activity {
 
     private void export(Uri file) {
         List<Project> all = store.all();
+        List<Work> works = store.works();
         // "wt" empties the file first, in case an older, longer backup is being overwritten.
         try (OutputStream out = getContentResolver().openOutputStream(file, "wt")) {
             if (out == null) throw new FileNotFoundException();
-            out.write(Backup.write(all));
+            out.write(Backup.write(all, works));
         } catch (IOException | RuntimeException e) {
             message("Backup not saved", "The file could not be written. Try another folder.");
             return;
         }
-        Toast.makeText(this, "Backup saved: " + count(all.size()), Toast.LENGTH_LONG).show();
+        Toast.makeText(this, "Backup saved: " + contents(all, works), Toast.LENGTH_LONG).show();
     }
 
     private void restore(Uri file) {
-        List<Project> found;
+        Backup.Data found;
         try (InputStream in = getContentResolver().openInputStream(file)) {
             if (in == null) throw new FileNotFoundException();
             found = Backup.read(in);
         } catch (IOException | RuntimeException e) {
-            message("Cannot restore", "This file is not a readable MOFA Work backup. Your list has not changed.");
+            message("Cannot restore", "This file is not a readable MOFA Work backup. Nothing has changed.");
             return;
         }
-        int current = store.all().size();
+        String effect = "It will replace " + contents(store.all(), found.works == null ? null : store.works())
+                + " now in the app.";
+        if (found.works == null) effect += " This is an older backup without work details, so those will not change.";
         new AlertDialog.Builder(this)
                 .setTitle("Restore this backup?")
-                .setMessage("The backup has " + count(found.size()) + "."
-                        + (current == 0 ? "" : " It will replace the " + count(current) + " now in the app."))
+                .setMessage("The backup has " + contents(found.projects, found.works) + ".\n\n" + effect)
                 .setPositiveButton("Restore", (d, w) -> {
-                    store.replaceAll(found);
+                    store.replaceAll(found.projects, found.works);
                     refresh();
-                    Toast.makeText(this, "Restored " + count(found.size()), Toast.LENGTH_LONG).show();
+                    Toast.makeText(this, "Restored " + contents(found.projects, found.works), Toast.LENGTH_LONG).show();
                 })
                 .setNegativeButton("Cancel", null)
                 .show();
     }
 
-    private static String count(int n) { return n + (n == 1 ? " project" : " projects"); }
+    private static String contents(List<Project> projects, List<Work> works) {
+        int n = projects.size();
+        String s = n + (n == 1 ? " checklist project" : " checklist projects");
+        if (works == null) return s;
+        return s + " and " + works.size() + (works.size() == 1 ? " long project" : " long projects");
+    }
 
     private void message(String title, String body) {
         new AlertDialog.Builder(this).setTitle(title).setMessage(body).setPositiveButton("OK", null).show();
@@ -491,14 +542,14 @@ public class MainActivity extends Activity {
 
     // ---- Small view helpers ----
 
-    private String dayName(LocalDate d) {
-        String date = d.format(d.getYear() == today.getYear() ? DAY : DAY_YEAR);
+    String dayName(LocalDate d) {
+        String date = shortDate(d);
         if (d.equals(today)) return "Today, " + date;
         if (d.equals(today.plusDays(1))) return "Tomorrow, " + date;
         return date;
     }
 
-    private EditText field(String hint, String value, boolean multiline) {
+    EditText field(String hint, String value, boolean multiline) {
         EditText e = new EditText(this);
         e.setHint(hint);
         e.setText(value);
@@ -508,26 +559,26 @@ public class MainActivity extends Activity {
         return e;
     }
 
-    private TextView emptyLine(String s) {
+    TextView emptyLine(String s) {
         TextView t = text(s, 15, R.color.muted, false);
         t.setPadding(0, dp(14), 0, dp(4));
         return t;
     }
 
-    private LinearLayout card(boolean priority) {
+    LinearLayout card(boolean priority) {
         LinearLayout c = column();
         c.setPadding(dp(16), dp(14), dp(16), dp(14));
         c.setBackground(rounded(R.color.card, priority ? R.color.accent : R.color.line));
         return c;
     }
 
-    private LinearLayout.LayoutParams cardParams() {
+    LinearLayout.LayoutParams cardParams() {
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(FILL, WRAP);
         lp.setMargins(0, dp(6), 0, dp(6));
         return lp;
     }
 
-    private GradientDrawable rounded(int fill, int stroke) {
+    GradientDrawable rounded(int fill, int stroke) {
         GradientDrawable g = new GradientDrawable();
         g.setColor(getColor(fill));
         g.setCornerRadius(dp(12));
@@ -535,19 +586,19 @@ public class MainActivity extends Activity {
         return g;
     }
 
-    private LinearLayout column() {
+    LinearLayout column() {
         LinearLayout l = new LinearLayout(this);
         l.setOrientation(LinearLayout.VERTICAL);
         return l;
     }
 
-    private LinearLayout row() {
+    LinearLayout row() {
         LinearLayout l = new LinearLayout(this);
         l.setGravity(Gravity.CENTER_VERTICAL);
         return l;
     }
 
-    private TextView text(String s, int sp, int color, boolean bold) {
+    TextView text(String s, int sp, int color, boolean bold) {
         TextView t = new TextView(this);
         t.setText(s);
         t.setTextSize(sp);
@@ -556,5 +607,5 @@ public class MainActivity extends Activity {
         return t;
     }
 
-    private int dp(int v) { return Math.round(v * getResources().getDisplayMetrics().density); }
+    int dp(int v) { return Math.round(v * getResources().getDisplayMetrics().density); }
 }

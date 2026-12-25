@@ -115,7 +115,7 @@ public class ScreenTest {
         find(root(), "Backup").performClick();
         android.widget.ListView menu = dialog().getListView();
         int at = choice.equals("Export") ? 0 : 1;
-        assertTrue(menu.getAdapter().getItem(at).toString().startsWith(choice));
+        assertTrue(menu.getAdapter().getItem(at).toString().startsWith(choice.equals("Export") ? "Export" : "Restore"));
         Shadows.shadowOf(menu).performItemClick(at);
         ShadowLooper.idleMainLooper();
         android.content.Intent asked = Shadows.shadowOf(c.get()).getNextStartedActivityForResult().intent;
@@ -129,6 +129,13 @@ public class ScreenTest {
         StringBuilder b = new StringBuilder();
         try (Store s = new Store(RuntimeEnvironment.getApplication())) {
             for (Project p : s.all()) b.append(p.name + "|" + p.note + "|" + p.planned + "|" + p.doneOn + "\n");
+            for (Work w : s.works()) {
+                b.append(w.title + "|" + w.note + "\n");
+                for (java.util.List<Work.Step> g : w.stages) {
+                    for (Work.Step x : g) b.append(" " + x.title + "|" + x.details + "|" + x.state + "|" + x.due + "|" + x.doneOn);
+                    b.append("\n");
+                }
+            }
         }
         return b.toString();
     }
@@ -136,13 +143,15 @@ public class ScreenTest {
     @Test public void exportThenRestore() throws Exception {
         sample();
         seed("\u09ad\u09bf\u09b8\u09be \"file\"", "line 1\nline 2", "2026-06-12", "2026-06-10");
+        sampleWork();
         String before = everything();
+        assertTrue(before.contains("Finance opinion"));
         open("2026-06-10");
         File f = File.createTempFile("backup", ".json");
         java.nio.file.Files.write(f.toPath(), new byte[50000]); // an older, longer file
         pick("Export", f);
 
-        try (Store s = new Store(RuntimeEnvironment.getApplication())) { s.replaceAll(new java.util.ArrayList<>()); }
+        try (Store s = new Store(RuntimeEnvironment.getApplication())) { s.replaceAll(new java.util.ArrayList<>(), new java.util.ArrayList<>()); }
         seed("Added later", "", "2026-06-10", null);
         String later = everything();
 
@@ -162,19 +171,155 @@ public class ScreenTest {
         seed("Keep me", "", "2026-06-10", null);
         String before = everything();
         open("2026-06-10");
-        String good = new String(Backup.write(new Store(RuntimeEnvironment.getApplication()).all()), "UTF-8");
+        String good = new String(Backup.write(new Store(RuntimeEnvironment.getApplication()).all(), new Store(RuntimeEnvironment.getApplication()).works()), "UTF-8");
         for (String bad : new String[] {"", "hello", "{}", good.substring(0, good.length() - 5),
-                good.replace("2026-06-10", "2026-99-10"), good.replace("\"version\": 1", "\"version\": 2")}) {
+                good.replace("2026-06-10", "2026-99-10"), good.replace("\"version\": 2", "\"version\": 3"),
+                good.replace("\"longProjects\": []", "\"longProjects\": [{\"title\":\"x\",\"note\":\"\",\"stages\":[[]]}]")}) {
             assertNotEquals(good, bad);
             File f = File.createTempFile("bad", ".json");
             java.nio.file.Files.write(f.toPath(), bad.getBytes("UTF-8"));
             pick("Restore", f);
             assertNull("no restore offered", find(dialog().getWindow().getDecorView(), "Restore this backup?"));
-            assertNotNull(find(dialog().getWindow().getDecorView(), "Your list has not changed"));
+            assertNotNull(find(dialog().getWindow().getDecorView(), "Nothing has changed"));
             dialog().dismiss();
             assertEquals(before, everything());
         }
     }
+
+    private static Work.Step step(String title, String details, Work.State state, String due, String done) {
+        Work.Step x = new Work.Step();
+        x.title = title; x.details = details; x.state = state;
+        x.due = due == null ? null : LocalDate.parse(due);
+        x.doneOn = done == null ? null : LocalDate.parse(done);
+        return x;
+    }
+    private void sampleWork() {
+        Work w = new Work();
+        w.title = "Visa waiver agreement";
+        w.note = "Agreement for official passport holders.";
+        w.insert(0, step("Proposal received", "Letter from the embassy with a first draft.", Work.State.DONE, null, "2026-03-02"));
+        w.insert(1, step("Draft prepared", "", Work.State.DONE, null, "2026-04-15"));
+        w.insert(2, step("Legal opinion", "Sent on 20 May, reminder given.", Work.State.NOW, "2026-06-05", null));
+        w.stages.get(2).add(step("Finance opinion", "Received, no objection.", Work.State.DONE, null, "2026-06-01"));
+        w.insert(3, step("Send final text to embassy", "", Work.State.NEXT, "2026-06-25", null));
+        w.insert(4, step("Signing ceremony", "Agree date and venue.", Work.State.NEXT, "2026-09-10", null));
+        Work e = new Work();
+        e.title = "Training programme for officers";
+        try (Store s = new Store(RuntimeEnvironment.getApplication())) { s.save(w); s.save(e); }
+    }
+    private void tap(View where, String text) {
+        for (View v = find(where, text); ; v = (View) v.getParent()) {
+            if (v.hasOnClickListeners()) { v.performClick(); break; }
+        }
+        ShadowLooper.idleMainLooper();
+    }
+    private View box() { return dialog().getWindow().getDecorView(); }
+    private void fillStep(String title) {
+        input(box(), "Step, e.g. Draft sent to legal wing").setText(title);
+        dialog().getButton(AlertDialog.BUTTON_POSITIVE).performClick();
+        ShadowLooper.idleMainLooper();
+    }
+
+    @Test public void buildAndFollowAFlowChart() {
+        open("2026-06-10");
+        tap(root(), "Work details");
+        tap(root(), "Add long project");
+        dialog().getButton(AlertDialog.BUTTON_POSITIVE).performClick();
+        assertTrue("empty name is refused", dialog().isShowing());
+        input(box(), "Project name").setText("Treaty");
+        dialog().getButton(AlertDialog.BUTTON_POSITIVE).performClick();
+        tap(root(), "Add step"); fillStep("First");
+        tap(root(), "Add step"); fillStep("Second");
+        tap(root(), "Add step"); fillStep("Third");
+        assertNotNull(find(root(), "Now: First"));
+        assertNotNull(find(root(), "Next: Second"));
+        openStep("Second");
+        tap(box(), "Add a step at the same time"); fillStep("Beside");
+        assertNotNull(find(root(), "Next: Second + Beside"));
+
+        Work w = only();
+        assertEquals(3, w.stages.size());
+        assertEquals(2, w.stages.get(1).size());
+        openStep("First"); tap(box(), "Mark as done");
+        assertNotNull(find(root(), "Now: Second + Beside"));
+        assertEquals(LocalDate.parse("2026-06-10"), only().steps().get(0).doneOn);
+
+        // Changing a step to Done in the form also moves the project on, once both are finished.
+        openStep("Beside"); tap(box(), "Mark as done");
+        assertNotNull(find(root(), "Now: Second"));
+        openStep("Second"); tap(box(), "Edit or update"); tap(box(), "Done"); fillStep("Second");
+        assertNotNull(find(root(), "Now: Third"));
+        openStep("Third"); tap(box(), "Mark as done");
+        assertNotNull(find(root(), "Completed"));
+
+        c.get().onBackPressed();
+        assertNotNull(find(root(), "Add long project"));
+        assertFalse(c.get().isFinishing());
+        tap(root(), "Treaty"); tap(root(), "Edit project");
+        dialog().getButton(AlertDialog.BUTTON_NEUTRAL).performClick(); ShadowLooper.idleMainLooper();
+        dialog().getButton(AlertDialog.BUTTON_POSITIVE).performClick(); ShadowLooper.idleMainLooper();
+        assertNotNull(find(root(), "No long projects yet"));
+    }
+    private Work only() {
+        try (Store s = new Store(RuntimeEnvironment.getApplication())) { return s.works().get(0); }
+    }
+    /** Finds the chart box, whose title is exactly this text. */
+    private void openStep(String title) {
+        View v = exact(root(), title);
+        ((View) v.getParent()).performClick();
+        ShadowLooper.idleMainLooper();
+    }
+    private static View exact(View v, String text) {
+        if (v instanceof TextView && ((TextView) v).getText().toString().equals(text)) return v;
+        if (v instanceof ViewGroup) for (int i = 0; i < ((ViewGroup) v).getChildCount(); i++) {
+            View f = exact(((ViewGroup) v).getChildAt(i), text);
+            if (f != null) return f;
+        }
+        return null;
+    }
+
+    @Test public void updateFromVersion11KeepsTheChecklist() {
+        android.content.Context app = RuntimeEnvironment.getApplication();
+        app.getDatabasePath("projects.db").getParentFile().mkdirs();
+        android.database.sqlite.SQLiteDatabase old = app.openOrCreateDatabase("projects.db", 0, null);
+        old.execSQL("CREATE TABLE project (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, "
+                + "note TEXT NOT NULL, planned TEXT NOT NULL, done_on TEXT)");
+        old.execSQL("INSERT INTO project (name, note, planned) VALUES ('Old entry', 'n', '2026-06-08')");
+        old.setVersion(1);
+        old.close();
+        open("2026-06-10");
+        assertNotNull(find(root(), "Old entry"));
+        assertNotNull(find(root(), "2 days late"));
+        tap(root(), "Work details");
+        assertNotNull(find(root(), "No long projects yet"));
+        sampleWork();
+        assertTrue(everything().contains("Signing ceremony"));
+    }
+
+    @Test public void version11BackupLeavesWorkDetailsAlone() throws Exception {
+        sampleWork();
+        open("2026-06-10");
+        File f = File.createTempFile("old", ".json");
+        java.nio.file.Files.write(f.toPath(), ("{\"format\":\"mofa-work-backup\",\"version\":1,\"projects\":"
+                + "[{\"name\":\"From 1.1\",\"note\":\"\",\"planned\":\"2026-06-10\"}]}").getBytes("UTF-8"));
+        pick("Restore", f);
+        assertNotNull(find(box(), "those will not change"));
+        dialog().getButton(AlertDialog.BUTTON_POSITIVE).performClick(); ShadowLooper.idleMainLooper();
+        assertTrue(everything().contains("From 1.1"));
+        assertTrue(everything().contains("Signing ceremony"));
+    }
+
+    private void workShots(String suffix) throws Exception {
+        sampleWork(); open("2026-06-10");
+        tap(root(), "Work details"); shot(root(), "work-list" + suffix + ".png");
+        tap(root(), "Visa waiver agreement"); shot(root(), "work-chart" + suffix + ".png");
+        ViewGroup sv = (ViewGroup) exact(root(), "Signing ceremony").getParent().getParent().getParent().getParent().getParent();
+        ((android.widget.ScrollView) sv).scrollTo(0, 5000); shot(root(), "work-chart-end" + suffix + ".png");
+        openStep("Legal opinion"); shot(box(), "work-menu" + suffix + ".png");
+        tap(box(), "Edit or update"); shot(box(), "work-edit" + suffix + ".png");
+    }
+    @Test public void workShotsDay() throws Exception { workShots(""); }
+    @Test @Config(qualifiers = "w393dp-h851dp-night-xhdpi") public void workShotsNight() throws Exception { workShots("-night"); }
 
     private void sample() {
         seed("Visa waiver agreement draft", "File 114, waiting for legal wing", "2026-06-07", null);
