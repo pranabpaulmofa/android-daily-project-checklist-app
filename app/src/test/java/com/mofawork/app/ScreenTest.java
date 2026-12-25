@@ -43,6 +43,7 @@ public class ScreenTest {
     }
     private View root() { return c.get().getWindow().getDecorView(); }
     private static View find(View v, String text) {
+        if (v.getVisibility() != View.VISIBLE) return null; // the pages beside the current one
         if (v instanceof TextView && ((TextView) v).getText().toString().contains(text)) return v;
         if (v.getContentDescription() != null && v.getContentDescription().toString().contains(text)) return v;
         if (v instanceof ViewGroup) for (int i = 0; i < ((ViewGroup) v).getChildCount(); i++) {
@@ -312,6 +313,7 @@ public class ScreenTest {
 
         // Deleting the project keeps the entry as an ordinary one.
         try (Store s = new Store(RuntimeEnvironment.getApplication())) { s.delete(only()); }
+        c.get().refresh();
         tap(root(), "Day");
         assertNotNull(find(root(), "Legal opinion, not done"));
         assertNull(find(root(), "Project: Visa"));
@@ -439,6 +441,7 @@ public class ScreenTest {
         tap(root(), "Projects");
         assertNotNull(find(root(), "Now: Old step"));
         link("Old step", false);
+        c.get().refresh();
         tap(root(), "Dashboard");
         ((CheckBox) find(root(), "Old step, not done")).performClick();
         assertEquals("D", states());
@@ -482,7 +485,7 @@ public class ScreenTest {
         sample(); open("2026-06-10");
         ShadowLooper.idleMainLooper();
         android.widget.ScrollView sv = (android.widget.ScrollView) exact(root(), "Weekly (priority)").getParent().getParent().getParent().getParent();
-        View page = sv.getChildAt(0);
+        View page = sv;
         String before = everything();
         drag(600, 900, 400, 0, 200, true); assertEquals("nothing left of Dashboard", "Dashboard", tab());
         assertEquals(0, page.getTranslationX(), 0);
@@ -491,8 +494,26 @@ public class ScreenTest {
         drag(500, 1200, -60, -600, 300, true); assertEquals("mostly vertical", "Dashboard", tab());
         assertTrue("still scrolls", sv.getScrollY() > 0);
         drag(600, 900, -500, 40, 2000, true); assertEquals("Day", tab());
-        assertEquals("starts at the top", 0, sv.getScrollY());
-        assertEquals(0, page.getTranslationX(), 0);
+        assertEquals("Dashboard is out of view", View.INVISIBLE, page.getVisibility());
+
+        // Half way through, both pages are in view side by side, and the next one is ready.
+        long t = android.os.SystemClock.uptimeMillis();
+        touch(t, t, android.view.MotionEvent.ACTION_DOWN, 700, 1400);
+        for (int i = 1; i <= 10; i++) touch(t, t + i * 16, android.view.MotionEvent.ACTION_MOVE, 700 - 40 * i, 1400);
+        assertNotNull(find(root(), "Today, Wed 10 Jun"));
+        assertNotNull(find(root(), "No projects yet"));
+        try { shot(root(), "sliding.png"); } catch (Exception e) { throw new RuntimeException(e); }
+        touch(t, t + 160, android.view.MotionEvent.ACTION_UP, 300, 1400);
+        assertEquals("tab changes the moment the finger lifts", "Projects", tab());
+        ShadowLooper.idleMainLooper(Pager.LONGEST_MS + 20, java.util.concurrent.TimeUnit.MILLISECONDS);
+        assertNull("settled within a fifth of a second", find(root(), "Today, Wed 10 Jun"));
+        drag(200, 1400, 500, 0, 200, true); assertEquals("Day", tab());
+
+        // Another day is forgotten on leaving, as before.
+        tap(root(), "Next day"); assertNotNull(find(root(), "Tomorrow, Thu 11 Jun"));
+        drag(200, 1400, 500, 0, 200, true);
+        drag(600, 1400, -500, 0, 200, true);
+        assertNotNull(find(root(), "Today, Wed 10 Jun"));
         // From the empty space below a short list, and with a quick short flick.
         drag(600, 1400, -200, 0, 60, true); assertEquals("Projects", tab());
         assertNotNull(find(root(), "Add project"));
@@ -503,7 +524,10 @@ public class ScreenTest {
         int[] at = new int[2]; box.getLocationInWindow(at);
         drag(at[0] + 20, at[1] + 20, 500, 0, 200, true); assertEquals("Dashboard", tab());
         assertEquals(before, everything());
-        // An ordinary tap still works.
+        // Each tab remembers its place. Back at the top, an ordinary tap still works.
+        assertTrue(sv.getScrollY() > 0);
+        sv.scrollTo(0, 0);
+        ShadowLooper.idleMainLooper();
         box = find(root(), "Reply to embassy letter, not done");
         box.getLocationInWindow(at);
         drag(at[0] + 20, at[1] + 20, 0, 0, 50, true);
@@ -521,6 +545,7 @@ public class ScreenTest {
         ShadowLooper.idleMainLooper();
     }
     private static View exact(View v, String text) {
+        if (v.getVisibility() != View.VISIBLE) return null;
         if (v instanceof TextView && ((TextView) v).getText().toString().equals(text)) return v;
         if (v instanceof ViewGroup) for (int i = 0; i < ((ViewGroup) v).getChildCount(); i++) {
             View f = exact(((ViewGroup) v).getChildAt(i), text);

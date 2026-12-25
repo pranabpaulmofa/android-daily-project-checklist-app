@@ -17,6 +17,7 @@ import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Looper;
 import android.text.InputType;
 import android.text.format.DateFormat;
 import android.view.Gravity;
@@ -41,6 +42,7 @@ import java.time.LocalTime;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
@@ -71,8 +73,15 @@ public class MainActivity extends Activity {
     private Settings settings;
     private Map<Long, String> stepProjects;
     private TextView dateLine, dashboardTab, dayTab, workTab, addButton;
+    private Pager pager;
+    private final ScrollView[] pages = new ScrollView[4];
+    private final LinearLayout[] contents = new LinearLayout[4];
+    /** Pages whose content is out of date. They are rebuilt when idle, or at the latest when shown. */
+    private final boolean[] stale = new boolean[4];
+    private boolean preparing;
+    /** The page being built. */
     private LinearLayout content;
-    private ScrollView scroll;
+    private List<Project> entries = new ArrayList<>();
 
     private final BroadcastReceiver dateChanged = new BroadcastReceiver() {
         @Override public void onReceive(Context c, Intent i) {
@@ -180,16 +189,20 @@ public class MainActivity extends Activity {
         }
         root.addView(tabs);
 
-        scroll = new SwipeScrollView(this, new SwipeScrollView.Pages() {
-            @Override public boolean has(int by) {
-                return screen != SEARCH && screen + by >= DASHBOARD && screen + by <= WORK;
-            }
-            @Override public void open(int by) { openTab(screen + by); }
+        pager = new Pager(this, SEARCH, new Pager.Listener() {
+            @Override public void prepare(int page) { if (stale[page]) build(page); }
+            @Override public void selected(int page) { leaveFor(page); }
+            @Override public void settled() { prepareNeighbours(); }
         });
-        content = column();
-        content.setPadding(dp(16), 0, dp(16), dp(16));
-        scroll.addView(content);
-        root.addView(scroll, new LinearLayout.LayoutParams(FILL, 0, 1));
+        for (int i = 0; i < pages.length; i++) {
+            contents[i] = column();
+            contents[i].setPadding(dp(16), 0, dp(16), dp(16));
+            pages[i] = new ScrollView(this);
+            pages[i].addView(contents[i]);
+            pages[i].setVisibility(View.INVISIBLE);
+            pager.addView(pages[i], new ViewGroup.LayoutParams(FILL, FILL));
+        }
+        root.addView(pager, new LinearLayout.LayoutParams(FILL, 0, 1));
 
         addButton = text("Add to checklist", 16, R.color.on_accent, true);
         addButton.setGravity(Gravity.CENTER);
@@ -215,17 +228,70 @@ public class MainActivity extends Activity {
         t.setGravity(Gravity.CENTER);
         t.setOnClickListener(v -> {
             // Tapping the open Projects tab again goes back to its list.
-            if (shows == WORK && screen == WORK) work.openId = 0;
-            openTab(shows);
+            if (shows == WORK && screen == WORK) {
+                work.openId = 0;
+                refresh();
+                scrollToTop();
+                return;
+            }
+            leaveFor(shows);
+            pager.show(shows);
         });
         return t;
     }
 
-    private void openTab(int shows) {
-        if (shows == DAY_VIEW && screen != DAY_VIEW) openDay = today;
-        screen = shows;
-        refresh();
-        scrollToTop();
+    /** Makes another page the current one, without rebuilding anything that is up to date. */
+    private void leaveFor(int page) {
+        if (screen == DAY_VIEW && page != DAY_VIEW && !openDay.equals(today)) {
+            // The Day tab always opens on today.
+            openDay = today;
+            stale[DAY_VIEW] = true;
+        }
+        screen = page;
+        if (stale[page]) build(page);
+        updateFrame();
+    }
+
+    /** The parts around the pages: tabs, button, keyboard. */
+    private void updateFrame() {
+        styleTab(dashboardTab, screen == DASHBOARD);
+        styleTab(dayTab, screen == DAY_VIEW);
+        styleTab(workTab, screen == WORK);
+        addButton.setText(screen == WORK ? work.addLabel() : "Add to checklist");
+        addButton.setVisibility(screen == SEARCH ? View.GONE : View.VISIBLE);
+        if (screen != SEARCH && contents[SEARCH].getChildCount() > 0) {
+            contents[SEARCH].removeAllViews();
+            stale[SEARCH] = true;
+            getSystemService(InputMethodManager.class).hideSoftInputFromWindow(pager.getWindowToken(), 0);
+        }
+    }
+
+    /** Builds the pages next to this one while nothing else is going on, so a slide never has to wait. */
+    private void prepareNeighbours() {
+        if (preparing || screen == SEARCH) return;
+        preparing = true;
+        Looper.myQueue().addIdleHandler(() -> {
+            if (!isDestroyed() && !pager.isMoving()) {
+                for (int i = DASHBOARD; i <= WORK; i++) {
+                    if (stale[i] && Math.abs(i - screen) <= 1) {
+                        build(i);
+                        return true; // One page at a time, so touches get a turn in between.
+                    }
+                }
+            }
+            preparing = false;
+            return false;
+        });
+    }
+
+    private void build(int page) {
+        stale[page] = false;
+        content = contents[page];
+        content.removeAllViews();
+        if (page == DASHBOARD) showDashboard(entries);
+        else if (page == DAY_VIEW) showDay(entries);
+        else if (page == WORK) work.show(content);
+        else search.show(content);
     }
 
     private void styleTab(TextView t, boolean selected) {
@@ -238,35 +304,21 @@ public class MainActivity extends Activity {
 
     String shortDate(LocalDate d) { return d.format(d.getYear() == today.getYear() ? DAY : DAY_YEAR); }
 
-    void scrollToTop() { scroll.scrollTo(0, 0); }
+    void scrollToTop() { pages[screen].scrollTo(0, 0); }
 
-    void scrollTo(int y) { scroll.smoothScrollTo(0, y); }
+    void scrollTo(int y) { pages[screen].smoothScrollTo(0, y); }
 
     void refresh() {
         LocalDate previous = today;
         today = now();
         if (openDay.equals(previous)) openDay = today;
         dateLine.setText(today.format(FULL));
-        styleTab(dashboardTab, screen == DASHBOARD);
-        styleTab(dayTab, screen == DAY_VIEW);
-        styleTab(workTab, screen == WORK);
-        addButton.setText(screen == WORK ? work.addLabel() : "Add to checklist");
-        addButton.setVisibility(screen == SEARCH ? View.GONE : View.VISIBLE);
+        entries = store.all();
         stepProjects = store.stepProjects();
-        content.removeAllViews();
-        if (screen == SEARCH) {
-            search.show(content);
-            return;
-        }
-        if (screen == WORK) {
-            work.show(content);
-            // Opening a project that was deleted falls back to the list, so the label may have changed.
-            addButton.setText(work.addLabel());
-            return;
-        }
-        List<Project> all = store.all();
-        if (screen == DAY_VIEW) showDay(all);
-        else showDashboard(all);
+        Arrays.fill(stale, true);
+        build(screen);
+        updateFrame();
+        pager.show(screen);
     }
 
     private void showDashboard(List<Project> all) {
@@ -328,7 +380,7 @@ public class MainActivity extends Activity {
             openDay = e.getKey();
             screen = DAY_VIEW;
             refresh();
-            scroll.scrollTo(0, 0);
+            scrollToTop();
         });
         card.addView(label);
         rows(card, e.getValue());

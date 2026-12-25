@@ -14,8 +14,8 @@ android {
         applicationId 'com.mofawork.app'
         minSdk 26
         targetSdk 34
-        versionCode 6
-        versionName '1.5'
+        versionCode 7
+        versionName '1.6'
     }
     // The signing key and its password stay out of git, see README.
     // Updates only install over the old app when signed with the same key.
