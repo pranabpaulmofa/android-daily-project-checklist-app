@@ -222,8 +222,8 @@ public class ScreenTest {
 
     @Test public void buildAndFollowAFlowChart() {
         open("2026-06-10");
-        tap(root(), "Work details");
-        tap(root(), "Add long project");
+        tap(root(), "Projects");
+        tap(root(), "Add project");
         dialog().getButton(AlertDialog.BUTTON_POSITIVE).performClick();
         assertTrue("empty name is refused", dialog().isShowing());
         input(box(), "Project name").setText("Treaty");
@@ -253,12 +253,12 @@ public class ScreenTest {
         assertNotNull(find(root(), "Completed"));
 
         c.get().onBackPressed();
-        assertNotNull(find(root(), "Add long project"));
+        assertNotNull(find(root(), "Add project"));
         assertFalse(c.get().isFinishing());
         tap(root(), "Treaty"); tap(root(), "Edit project");
         dialog().getButton(AlertDialog.BUTTON_NEUTRAL).performClick(); ShadowLooper.idleMainLooper();
         dialog().getButton(AlertDialog.BUTTON_POSITIVE).performClick(); ShadowLooper.idleMainLooper();
-        assertNotNull(find(root(), "No long projects yet"));
+        assertNotNull(find(root(), "No projects yet"));
     }
     private Work only() {
         try (Store s = new Store(RuntimeEnvironment.getApplication())) { return s.works().get(0); }
@@ -290,8 +290,8 @@ public class ScreenTest {
         open("2026-06-10");
         assertNotNull(find(root(), "Old entry"));
         assertNotNull(find(root(), "2 days late"));
-        tap(root(), "Work details");
-        assertNotNull(find(root(), "No long projects yet"));
+        tap(root(), "Projects");
+        assertNotNull(find(root(), "No projects yet"));
         sampleWork();
         assertTrue(everything().contains("Signing ceremony"));
     }
@@ -303,7 +303,7 @@ public class ScreenTest {
         java.nio.file.Files.write(f.toPath(), ("{\"format\":\"mofa-work-backup\",\"version\":1,\"projects\":"
                 + "[{\"name\":\"From 1.1\",\"note\":\"\",\"planned\":\"2026-06-10\"}]}").getBytes("UTF-8"));
         pick("Restore", f);
-        assertNotNull(find(box(), "those will not change"));
+        assertNotNull(find(box(), "your Projects tab will not change"));
         dialog().getButton(AlertDialog.BUTTON_POSITIVE).performClick(); ShadowLooper.idleMainLooper();
         assertTrue(everything().contains("From 1.1"));
         assertTrue(everything().contains("Signing ceremony"));
@@ -311,7 +311,7 @@ public class ScreenTest {
 
     private void workShots(String suffix) throws Exception {
         sampleWork(); open("2026-06-10");
-        tap(root(), "Work details"); shot(root(), "work-list" + suffix + ".png");
+        tap(root(), "Projects"); shot(root(), "work-list" + suffix + ".png");
         tap(root(), "Visa waiver agreement"); shot(root(), "work-chart" + suffix + ".png");
         ViewGroup sv = (ViewGroup) exact(root(), "Signing ceremony").getParent().getParent().getParent().getParent().getParent();
         ((android.widget.ScrollView) sv).scrollTo(0, 5000); shot(root(), "work-chart-end" + suffix + ".png");

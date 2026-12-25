@@ -22,7 +22,7 @@ import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.function.Consumer;
 
-/** The "Work details" tab: the list of long projects, and the flow chart of the open one. */
+/** The "Projects" tab: the list of projects, and the flow chart of the open one. */
 class WorkScreen {
     private static final int FILL = ViewGroup.LayoutParams.MATCH_PARENT;
     private static final int WRAP = ViewGroup.LayoutParams.WRAP_CONTENT;
@@ -37,7 +37,7 @@ class WorkScreen {
         this.store = store;
     }
 
-    String addLabel() { return openId == 0 ? "Add long project" : "Add step"; }
+    String addLabel() { return openId == 0 ? "Add project" : "Add step"; }
 
     void add() {
         if (openId == 0) {
@@ -64,8 +64,8 @@ class WorkScreen {
         List<Work> all = store.works();
         if (all.isEmpty()) {
             LinearLayout card = a.card(false);
-            card.addView(a.text("No long projects yet", 18, R.color.text, true));
-            card.addView(a.emptyLine("Add a long project, then add its steps: what was done, "
+            card.addView(a.text("No projects yet", 18, R.color.text, true));
+            card.addView(a.emptyLine("Add a project, then add its steps: what was done, "
                     + "where it stands now and what comes next."));
             content.addView(card, a.cardParams());
         }
@@ -343,7 +343,7 @@ class WorkScreen {
             store.delete(w);
             open(0);
         });
-        formDialog(w.id == 0 ? "Add long project" : "Edit project", form, title, "Enter a project name", delete, () -> {
+        formDialog(w.id == 0 ? "Add project" : "Edit project", form, title, "Enter a project name", delete, () -> {
             w.title = title.getText().toString().trim();
             w.note = note.getText().toString().trim();
             boolean isNew = w.id == 0;

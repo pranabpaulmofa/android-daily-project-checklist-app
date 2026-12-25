@@ -149,11 +149,10 @@ public class MainActivity extends Activity {
         tabs.setPadding(dp(16), dp(4), dp(16), dp(8));
         dashboardTab = tab("Dashboard", DASHBOARD);
         dayTab = tab("Day", DAY_VIEW);
-        workTab = tab("Work details", WORK);
+        workTab = tab("Projects", WORK);
         tabs.addView(dashboardTab, new LinearLayout.LayoutParams(0, dp(48), 1));
         for (TextView t : new TextView[] {dayTab, workTab}) {
-            // "Work details" is the longest label, so its tab is a little wider.
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(48), t == workTab ? 1.2f : 0.7f);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(48), t == workTab ? 1 : 0.8f);
             lp.setMarginStart(dp(8));
             tabs.addView(t, lp);
         }
@@ -183,7 +182,7 @@ public class MainActivity extends Activity {
         t.setGravity(Gravity.CENTER);
         t.setOnClickListener(v -> {
             if (shows == DAY_VIEW && screen != DAY_VIEW) openDay = today;
-            // Tapping the open Work details tab again goes back to its list.
+            // Tapping the open Projects tab again goes back to its list.
             if (shows == WORK && screen == WORK) work.openId = 0;
             screen = shows;
             refresh();
@@ -516,7 +515,7 @@ public class MainActivity extends Activity {
         }
         String effect = "It will replace " + contents(store.all(), found.works == null ? null : store.works())
                 + " now in the app.";
-        if (found.works == null) effect += " This is an older backup without work details, so those will not change.";
+        if (found.works == null) effect += " This is an older backup that has only the checklist, so your Projects tab will not change.";
         new AlertDialog.Builder(this)
                 .setTitle("Restore this backup?")
                 .setMessage("The backup has " + contents(found.projects, found.works) + ".\n\n" + effect)
@@ -531,9 +530,9 @@ public class MainActivity extends Activity {
 
     private static String contents(List<Project> projects, List<Work> works) {
         int n = projects.size();
-        String s = n + (n == 1 ? " checklist project" : " checklist projects");
+        String s = n + (n == 1 ? " checklist entry" : " checklist entries");
         if (works == null) return s;
-        return s + " and " + works.size() + (works.size() == 1 ? " long project" : " long projects");
+        return s + " and " + works.size() + (works.size() == 1 ? " project" : " projects");
     }
 
     private void message(String title, String body) {
