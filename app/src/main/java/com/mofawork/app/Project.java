@@ -12,6 +12,9 @@ class Project {
     LocalDate planned;
     /** The day it was ticked, or null while unfinished. */
     LocalDate doneOn;
+    boolean urgent;
+    /** The project step this entry was sent from, or 0. A step has at most one entry. */
+    long stepId;
 
     boolean isDone() { return doneOn != null; }
 

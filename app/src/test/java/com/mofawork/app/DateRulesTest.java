@@ -55,4 +55,11 @@ public class DateRulesTest {
         assertEquals(d("2026-12-27"), new Periods(d("2026-12-27")).weekStart);
         assertEquals(d("2026-12-20"), new Periods(d("2026-12-26")).weekStart);
     }
+
+    @Test public void reminderTime() {
+        java.time.ZonedDateTime now = java.time.ZonedDateTime.parse("2026-06-10T09:00+06:00[Asia/Dhaka]");
+        assertEquals("2026-06-10T09:30+06:00[Asia/Dhaka]", Reminder.next(now, 9 * 60 + 30).toString());
+        assertEquals("2026-06-11T09:00+06:00[Asia/Dhaka]", Reminder.next(now, 9 * 60).toString());
+        assertEquals("2026-06-11T08:00+06:00[Asia/Dhaka]", Reminder.next(now, 8 * 60).toString());
+    }
 }

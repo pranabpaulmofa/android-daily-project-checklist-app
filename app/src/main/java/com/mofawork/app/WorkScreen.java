@@ -4,7 +4,6 @@ import android.app.AlertDialog;
 import android.app.DatePickerDialog;
 import android.graphics.drawable.GradientDrawable;
 import android.text.TextUtils;
-import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.EditText;
@@ -46,6 +45,14 @@ class WorkScreen {
             Work w = store.work(openId);
             editStep(w, new Step(), w.stages.size(), false);
         }
+    }
+
+    /** Opens a chart and, if stepId is not 0, that step. */
+    void openStep(long workId, long stepId) {
+        open(workId);
+        Work w = store.work(workId);
+        Step s = w == null || stepId == 0 ? null : w.step(stepId);
+        if (s != null) stepMenu(w, s);
     }
 
     void show(LinearLayout content) {
@@ -123,7 +130,7 @@ class WorkScreen {
         if (late > 0) card.addView(a.text(late + (late == 1 ? " step is late" : " steps are late"), 14, R.color.late, true));
     }
 
-    private static String names(List<Step> steps) {
+    static String names(List<Step> steps) {
         StringBuilder b = new StringBuilder();
         for (Step s : steps) b.append(b.length() == 0 ? "" : " + ").append(s.title);
         return b.toString();
@@ -194,6 +201,12 @@ class WorkScreen {
             d.setEllipsize(TextUtils.TruncateAt.END);
             b.addView(d);
         }
+        if (!s.updates.isEmpty()) {
+            TextView u = a.text(updateLine(s.history().get(0)), 14, main, false);
+            u.setMaxLines(2);
+            u.setEllipsize(TextUtils.TruncateAt.END);
+            b.addView(u);
+        }
         String when = when(s);
         if (!when.isEmpty()) {
             b.addView(a.text(when, 13, s.isLate(a.today()) && !now ? R.color.late : soft, s.isLate(a.today())));
@@ -202,7 +215,9 @@ class WorkScreen {
         return b;
     }
 
-    private static String label(State s) { return s == State.DONE ? "Done" : s == State.NOW ? "Now" : "Next"; }
+    static String label(State s) { return s == State.DONE ? "Done" : s == State.NOW ? "Now" : "Next"; }
+
+    private String updateLine(Work.Update u) { return a.shortDate(u.day) + ": " + u.text; }
 
     private String when(Step s) {
         if (s.state == State.DONE) return s.doneOn == null ? "" : a.shortDate(s.doneOn);
@@ -227,11 +242,21 @@ class WorkScreen {
             d.setPadding(0, a.dp(8), 0, a.dp(8));
             list.addView(d);
         }
+        Project entry = store.entryOfStep(s.id);
+        if (entry != null && !entry.isDone()) {
+            list.addView(a.text("On checklist: " + a.dayName(entry.day(a.today())), 15, R.color.muted, false));
+        }
         ScrollView holder = new ScrollView(a);
         holder.addView(list);
         AlertDialog dialog = new AlertDialog.Builder(a).setTitle(s.title).setView(holder)
                 .setNegativeButton("Close", null).create();
 
+        List<Work.Update> history = s.history();
+        for (Work.Update u : history.subList(0, Math.min(3, history.size()))) updateRow(list, dialog, w, s, u);
+        if (history.size() > 3) {
+            action(list, dialog, "Show all " + history.size() + " updates", () -> allUpdates(w, s));
+        }
+        action(list, dialog, "Add an update", () -> editUpdate(w, s, null));
         if (s.state != State.DONE) {
             action(list, dialog, "Mark as done", () -> {
                 w.finish(s, a.today());
@@ -239,12 +264,22 @@ class WorkScreen {
                 List<Step> now = w.steps(State.NOW);
                 Toast.makeText(a, w.isFinished() ? "All steps done" : "Now: " + names(now), Toast.LENGTH_LONG).show();
             });
+            action(list, dialog, entry == null ? "Send to checklist" : "Change checklist day", () -> sendToChecklist(s, entry));
         }
-        action(list, dialog, "Edit or update", () -> editStep(w, s, stage, false));
+        action(list, dialog, "Edit step", () -> editStep(w, s, stage, false));
         action(list, dialog, "Add a step after this", () -> editStep(w, new Step(), stage + 1, false));
         if (w.hasRoom(stage)) {
             action(list, dialog, "Add a step at the same time", () -> editStep(w, new Step(), stage, true));
         }
+        action(list, dialog, "Move or delete", () -> arrange(w, s));
+        dialog.show();
+    }
+
+    private void arrange(Work w, Step s) {
+        LinearLayout list = a.column();
+        list.setPadding(a.dp(24), a.dp(8), a.dp(24), 0);
+        AlertDialog dialog = new AlertDialog.Builder(a).setTitle(s.title).setView(list)
+                .setNegativeButton("Close", null).create();
         if (w.canJoinAbove(s)) {
             action(list, dialog, "Place beside the step above", () -> { w.joinAbove(s); save(w); });
         }
@@ -252,6 +287,69 @@ class WorkScreen {
         if (w.canMove(s, 1)) action(list, dialog, "Move down", () -> { w.move(s, 1); save(w); });
         action(list, dialog, "Delete step", () -> a.confirm("Delete this step?", s.title, () -> { w.remove(s); save(w); }));
         dialog.show();
+    }
+
+    private void sendToChecklist(Step s, Project existing) {
+        LocalDate start = existing != null ? existing.day(a.today())
+                : s.due != null && s.due.isAfter(a.today()) ? s.due : a.today();
+        a.pickDate(start, a.today(), day -> {
+            Project p = existing != null ? existing : new Project();
+            if (existing == null) {
+                p.name = s.title;
+                p.stepId = s.id;
+            }
+            p.planned = day;
+            store.save(p);
+            a.refresh();
+            Toast.makeText(a, "On checklist: " + a.dayName(day), Toast.LENGTH_LONG).show();
+        });
+    }
+
+    // ---- Updates ----
+
+    private void updateRow(LinearLayout list, AlertDialog dialog, Work w, Step s, Work.Update u) {
+        TextView t = a.link(updateLine(u), 15, R.color.text, v -> {
+            dialog.dismiss();
+            editUpdate(w, s, u);
+        });
+        t.setTypeface(null, android.graphics.Typeface.NORMAL);
+        t.setMinHeight(a.dp(48));
+        list.addView(t, new LinearLayout.LayoutParams(FILL, WRAP));
+    }
+
+    private void allUpdates(Work w, Step s) {
+        LinearLayout list = a.column();
+        list.setPadding(a.dp(24), a.dp(8), a.dp(24), 0);
+        ScrollView holder = new ScrollView(a);
+        holder.addView(list);
+        AlertDialog dialog = new AlertDialog.Builder(a).setTitle("Updates: " + s.title).setView(holder)
+                .setNegativeButton("Close", null).create();
+        for (Work.Update u : s.history()) updateRow(list, dialog, w, s, u);
+        dialog.show();
+    }
+
+    private void editUpdate(Work w, Step s, Work.Update existing) {
+        LocalDate[] day = {existing == null ? a.today() : existing.day};
+        LinearLayout form = form();
+        EditText text = a.field("What happened", existing == null ? "" : existing.text, true);
+        form.addView(text);
+        TextView date = link("Date: " + a.dayName(day[0]), null);
+        date.setOnClickListener(v -> pickDate(day[0], true, false, d -> {
+            day[0] = d;
+            date.setText("Date: " + a.dayName(d));
+        }));
+        form.addView(date, new LinearLayout.LayoutParams(FILL, a.dp(52)));
+        Runnable delete = existing == null ? null : () -> a.confirm("Delete this update?", existing.text, () -> {
+            s.updates.remove(existing);
+            save(w);
+        });
+        formDialog(existing == null ? "Add an update" : "Edit update", form, text, "Enter what happened", delete, () -> {
+            Work.Update u = existing == null ? new Work.Update() : existing;
+            u.day = day[0];
+            u.text = text.getText().toString().trim();
+            if (existing == null) s.updates.add(u);
+            save(w);
+        });
     }
 
     private void action(LinearLayout list, AlertDialog dialog, String label, Runnable run) {
@@ -300,7 +398,7 @@ class WorkScreen {
         showDate.run();
         date.setOnClickListener(v -> {
             LocalDate[] target = state[0] == State.DONE ? doneOn : due;
-            pickDate(target[0], state[0] == State.DONE, d -> {
+            pickDate(target[0], state[0] == State.DONE, true, d -> {
                 target[0] = d;
                 showDate.run();
             });
@@ -316,6 +414,7 @@ class WorkScreen {
             if (!isNew && state[0] == State.DONE && s.state != State.DONE) {
                 w.finish(s, doneOn[0]);
             } else {
+                if (s.state != state[0]) s.startedBy = 0;
                 s.state = state[0];
                 s.doneOn = state[0] == State.DONE ? doneOn[0] : null;
             }
@@ -382,13 +481,10 @@ class WorkScreen {
     }
 
     private TextView link(String label, View.OnClickListener go) {
-        TextView t = a.text(label, 16, R.color.accent, true);
-        t.setGravity(Gravity.CENTER_VERTICAL);
-        t.setOnClickListener(go);
-        return t;
+        return a.link(label, 16, R.color.accent, go);
     }
 
-    private void pickDate(LocalDate start, boolean past, Consumer<LocalDate> chosen) {
+    private void pickDate(LocalDate start, boolean past, boolean optional, Consumer<LocalDate> chosen) {
         LocalDate from = start == null ? a.today() : start;
         DatePickerDialog d = new DatePickerDialog(a, (v, y, m, day) -> chosen.accept(LocalDate.of(y, m + 1, day)),
                 from.getYear(), from.getMonthValue() - 1, from.getDayOfMonth());
@@ -396,7 +492,9 @@ class WorkScreen {
         if (past) {
             d.getDatePicker().setMaxDate(a.today().atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli());
         }
-        d.setButton(DatePickerDialog.BUTTON_NEUTRAL, past ? "Not known" : "No date", (x, w) -> chosen.accept(null));
+        if (optional) {
+            d.setButton(DatePickerDialog.BUTTON_NEUTRAL, past ? "Not known" : "No date", (x, w) -> chosen.accept(null));
+        }
         d.show();
     }
 }

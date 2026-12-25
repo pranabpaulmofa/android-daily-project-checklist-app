@@ -1,23 +1,29 @@
 package com.mofawork.app;
 
+import android.Manifest;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.app.DatePickerDialog;
+import android.app.TimePickerDialog;
 import android.content.ActivityNotFoundException;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
+import android.content.pm.PackageManager;
 import android.graphics.Paint;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
 import android.text.InputType;
+import android.text.format.DateFormat;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowManager;
+import android.view.inputmethod.InputMethodManager;
 import android.widget.Button;
 import android.widget.CheckBox;
 import android.widget.EditText;
@@ -31,9 +37,11 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.time.Clock;
 import java.time.LocalDate;
+import java.time.LocalTime;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -48,7 +56,7 @@ public class MainActivity extends Activity {
     private static final DateTimeFormatter FULL = DateTimeFormatter.ofPattern("EEEE, d MMMM yyyy", Locale.ENGLISH);
     private static final DateTimeFormatter MONTH = DateTimeFormatter.ofPattern("MMMM yyyy", Locale.ENGLISH);
 
-    private static final int EXPORT = 1, RESTORE = 2;
+    private static final int EXPORT = 1, RESTORE = 2, NOTIFY = 3;
 
     /** Replaced in tests to fix the date. */
     static Clock clock;
@@ -56,9 +64,12 @@ public class MainActivity extends Activity {
     private Store store;
     private LocalDate today;
     private LocalDate openDay;
-    private static final int DASHBOARD = 0, DAY_VIEW = 1, WORK = 2;
+    private static final int DASHBOARD = 0, DAY_VIEW = 1, WORK = 2, SEARCH = 3;
     private int screen = DASHBOARD;
     private WorkScreen work;
+    private SearchScreen search;
+    private Settings settings;
+    private Map<Long, String> stepProjects;
     private TextView dateLine, dashboardTab, dayTab, workTab, addButton;
     private LinearLayout content;
     private ScrollView scroll;
@@ -69,7 +80,7 @@ public class MainActivity extends Activity {
         }
     };
 
-    private static LocalDate now() {
+    static LocalDate now() {
         return clock != null ? LocalDate.now(clock) : LocalDate.now(ZoneId.systemDefault());
     }
 
@@ -77,11 +88,14 @@ public class MainActivity extends Activity {
         super.onCreate(saved);
         store = new Store(this);
         work = new WorkScreen(this, store);
+        search = new SearchScreen(this, store);
+        settings = new Settings(this);
         today = now();
         openDay = today;
         if (saved != null) {
             screen = saved.getInt("screen");
             work.openId = saved.getLong("openWork");
+            search.query = saved.getString("query", "");
             openDay = LocalDate.parse(saved.getString("openDay"));
         }
         setContentView(buildFrame());
@@ -91,6 +105,7 @@ public class MainActivity extends Activity {
         super.onSaveInstanceState(out);
         out.putInt("screen", screen);
         out.putLong("openWork", work.openId);
+        out.putString("query", search.query);
         out.putString("openDay", openDay.toString());
     }
 
@@ -101,6 +116,7 @@ public class MainActivity extends Activity {
         f.addAction(Intent.ACTION_TIME_CHANGED);
         f.addAction(Intent.ACTION_TIMEZONE_CHANGED);
         registerReceiver(dateChanged, f);
+        Reminder.schedule(this);
         refresh();
     }
 
@@ -112,6 +128,10 @@ public class MainActivity extends Activity {
     @Override public void onBackPressed() {
         if (screen == WORK && work.openId != 0) {
             work.openId = 0;
+            refresh();
+            scrollToTop();
+        } else if (screen == SEARCH) {
+            screen = DASHBOARD;
             refresh();
             scrollToTop();
         } else {
@@ -135,11 +155,13 @@ public class MainActivity extends Activity {
         LinearLayout titleRow = row();
         titleRow.addView(text(getString(R.string.app_name), 24, R.color.text, true),
                 new LinearLayout.LayoutParams(0, WRAP, 1));
-        TextView backup = text("Backup", 15, R.color.accent, true);
-        backup.setGravity(Gravity.CENTER_VERTICAL | Gravity.END);
-        backup.setPadding(dp(16), 0, 0, 0);
-        backup.setOnClickListener(v -> showBackup());
-        titleRow.addView(backup, new LinearLayout.LayoutParams(WRAP, dp(48)));
+        titleRow.addView(headLink("Search", () -> {
+            search.query = "";
+            screen = SEARCH;
+            refresh();
+            scrollToTop();
+        }), new LinearLayout.LayoutParams(WRAP, dp(48)));
+        titleRow.addView(headLink("More", this::showMore), new LinearLayout.LayoutParams(WRAP, dp(48)));
         head.addView(titleRow);
         dateLine = text("", 15, R.color.muted, false);
         head.addView(dateLine);
@@ -164,7 +186,7 @@ public class MainActivity extends Activity {
         scroll.addView(content);
         root.addView(scroll, new LinearLayout.LayoutParams(FILL, 0, 1));
 
-        addButton = text("Add project", 16, R.color.on_accent, true);
+        addButton = text("Add to checklist", 16, R.color.on_accent, true);
         addButton.setGravity(Gravity.CENTER);
         addButton.setBackground(rounded(R.color.accent, 0));
         addButton.setOnClickListener(v -> {
@@ -175,6 +197,12 @@ public class MainActivity extends Activity {
         lp.setMargins(dp(16), dp(8), dp(16), dp(12));
         root.addView(addButton, lp);
         return root;
+    }
+
+    private TextView headLink(String label, Runnable run) {
+        TextView t = link(label, 15, R.color.accent, v -> run.run());
+        t.setPadding(dp(18), 0, 0, 0);
+        return t;
     }
 
     private TextView tab(String label, int shows) {
@@ -213,8 +241,14 @@ public class MainActivity extends Activity {
         styleTab(dashboardTab, screen == DASHBOARD);
         styleTab(dayTab, screen == DAY_VIEW);
         styleTab(workTab, screen == WORK);
-        addButton.setText(screen == WORK ? work.addLabel() : "Add project");
+        addButton.setText(screen == WORK ? work.addLabel() : "Add to checklist");
+        addButton.setVisibility(screen == SEARCH ? View.GONE : View.VISIBLE);
+        stepProjects = store.stepProjects();
         content.removeAllViews();
+        if (screen == SEARCH) {
+            search.show(content);
+            return;
+        }
         if (screen == WORK) {
             work.show(content);
             // Opening a project that was deleted falls back to the list, so the label may have changed.
@@ -227,6 +261,7 @@ public class MainActivity extends Activity {
     }
 
     private void showDashboard(List<Project> all) {
+        if (settings.backupDue(today) && !(all.isEmpty() && store.works().isEmpty())) backupCard();
         Periods p = new Periods(today);
         section("Weekly (priority)", p.weekStart.format(DAY) + " to " + p.weekEnd.format(DAY),
                 all, p, Periods.Section.WEEK, p.weekStart, p.weekEnd, "Nothing planned this week.");
@@ -307,7 +342,7 @@ public class MainActivity extends Activity {
         card.addView(text(dayName(openDay), 18, R.color.text, true));
         if (here.isEmpty()) {
             card.addView(emptyLine(openDay.isBefore(today)
-                    ? "Nothing was finished on this day. Unfinished projects moved on to today."
+                    ? "Nothing was finished on this day. Unfinished entries moved on to today."
                     : "Nothing planned for this day."));
         } else {
             rows(card, here);
@@ -329,19 +364,33 @@ public class MainActivity extends Activity {
     }
 
     private void rows(LinearLayout card, List<Project> list) {
-        for (Project x : list) if (!x.isDone()) card.addView(projectRow(x));
-        for (Project x : list) if (x.isDone()) card.addView(projectRow(x));
+        List<Project> sorted = new ArrayList<>(list);
+        // Unfinished before finished, and urgent first among the unfinished.
+        sorted.sort(Comparator.comparingInt(x -> x.isDone() ? 2 : x.urgent ? 0 : 1));
+        for (Project x : sorted) card.addView(projectRow(x));
     }
 
-    private View projectRow(Project x) {
+    /** The project an entry was sent from, or an empty text. */
+    String projectOf(Project x) { return stepProjects.getOrDefault(x.stepId, ""); }
+
+    void openProject(long workId, long stepId) {
+        screen = WORK;
+        work.openStep(workId, stepId);
+    }
+
+    View projectRow(Project x) {
         LinearLayout r = row();
         r.setGravity(Gravity.TOP);
         CheckBox box = new CheckBox(this);
         box.setChecked(x.isDone());
         box.setContentDescription(x.name + (x.isDone() ? ", done" : ", not done"));
         box.setOnClickListener(v -> {
-            x.doneOn = box.isChecked() ? now() : null;
-            store.save(x);
+            Work moved = store.setDone(x, box.isChecked() ? now() : null);
+            if (moved != null) {
+                String state = moved.isFinished() ? "all steps done"
+                        : "now " + WorkScreen.names(moved.steps(Work.State.NOW));
+                Toast.makeText(this, moved.title + ": " + state, Toast.LENGTH_LONG).show();
+            }
             refresh();
         });
         r.addView(box, new LinearLayout.LayoutParams(dp(44), dp(48)));
@@ -349,10 +398,12 @@ public class MainActivity extends Activity {
         LinearLayout words = column();
         words.setMinimumHeight(dp(48));
         words.setPadding(dp(4), dp(12), 0, dp(8));
+        if (x.urgent && !x.isDone()) words.addView(text("Urgent", 13, R.color.late, true));
         TextView name = text(x.name, 16, x.isDone() ? R.color.muted : R.color.text, false);
         if (x.isDone()) name.setPaintFlags(name.getPaintFlags() | Paint.STRIKE_THRU_TEXT_FLAG);
         words.addView(name);
         if (!x.note.isEmpty()) words.addView(text(x.note, 14, R.color.muted, false));
+        if (!projectOf(x).isEmpty()) words.addView(text("Project: " + projectOf(x), 14, R.color.accent, false));
         int late = x.daysLate(today);
         if (late > 0) {
             String days = late + (late == 1 ? " day late" : " days late");
@@ -374,7 +425,7 @@ public class MainActivity extends Activity {
 
         LinearLayout form = column();
         form.setPadding(dp(24), dp(12), dp(24), 0);
-        EditText name = field("Project name", p.name, false);
+        EditText name = field("Work to do", p.name, false);
         EditText note = field("Note (optional)", p.note, true);
         form.addView(name);
         form.addView(note);
@@ -394,16 +445,29 @@ public class MainActivity extends Activity {
             }));
             form.addView(date, new LinearLayout.LayoutParams(FILL, dp(52)));
         }
+        CheckBox urgent = new CheckBox(this);
+        urgent.setText("Urgent");
+        urgent.setTextSize(16);
+        urgent.setChecked(p.urgent);
+        form.addView(urgent, new LinearLayout.LayoutParams(FILL, dp(48)));
+        AlertDialog[] shown = {null};
+        if (!projectOf(p).isEmpty()) {
+            form.addView(link("Open project: " + projectOf(p), 16, R.color.accent, v -> {
+                shown[0].dismiss();
+                openProject(store.workOfStep(p.stepId).id, 0);
+            }), new LinearLayout.LayoutParams(FILL, dp(48)));
+        }
         ScrollView holder = new ScrollView(this);
         holder.addView(form);
 
         AlertDialog.Builder b = new AlertDialog.Builder(this)
-                .setTitle(existing == null ? "Add project" : "Edit project")
+                .setTitle(existing == null ? "Add to checklist" : "Edit entry")
                 .setView(holder)
                 .setPositiveButton("Save", null)
                 .setNegativeButton("Cancel", null);
         if (existing != null) b.setNeutralButton("Delete", (d, w) -> confirmDelete(existing));
         AlertDialog dialog = b.create();
+        shown[0] = dialog;
         if (existing == null) {
             dialog.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE);
         }
@@ -411,10 +475,11 @@ public class MainActivity extends Activity {
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
             String title = name.getText().toString().trim();
             if (title.isEmpty()) {
-                name.setError("Enter a project name");
+                name.setError("Enter what needs to be done");
                 return;
             }
             p.name = title;
+            p.urgent = urgent.isChecked();
             p.note = note.getText().toString().trim();
             // Correcting only the text must not wipe out how late a project is.
             if (p.planned == null || !chosen[0].equals(start)) p.planned = chosen[0];
@@ -425,7 +490,7 @@ public class MainActivity extends Activity {
     }
 
     private void confirmDelete(Project p) {
-        confirm("Delete this project?", p.name, () -> {
+        confirm("Delete this entry?", p.name, () -> {
             store.delete(p);
             refresh();
         });
@@ -440,7 +505,7 @@ public class MainActivity extends Activity {
                 .show();
     }
 
-    private void pickDate(LocalDate start, LocalDate earliest, Consumer<LocalDate> chosen) {
+    void pickDate(LocalDate start, LocalDate earliest, Consumer<LocalDate> chosen) {
         DatePickerDialog d = new DatePickerDialog(this,
                 (v, y, m, day) -> chosen.accept(LocalDate.of(y, m + 1, day)),
                 start.getYear(), start.getMonthValue() - 1, start.getDayOfMonth());
@@ -451,17 +516,81 @@ public class MainActivity extends Activity {
         d.show();
     }
 
+    // ---- Morning reminder ----
+
+    private String clockTime(int minute) {
+        return LocalTime.of(minute / 60, minute % 60).format(DateTimeFormatter.ofPattern(
+                DateFormat.is24HourFormat(this) ? "HH:mm" : "h:mm a", Locale.ENGLISH));
+    }
+
+    private void pickReminder() {
+        int minute = settings.reminder();
+        int start = minute < 0 ? 8 * 60 : minute;
+        TimePickerDialog d = new TimePickerDialog(this, (v, h, m) -> setReminder(h * 60 + m),
+                start / 60, start % 60, DateFormat.is24HourFormat(this));
+        if (minute >= 0) d.setButton(TimePickerDialog.BUTTON_NEUTRAL, "Turn off", (x, w) -> setReminder(-1));
+        d.show();
+    }
+
+    void setReminder(int minute) {
+        settings.setReminder(minute);
+        Reminder.schedule(this);
+        if (minute < 0) {
+            Toast.makeText(this, "Morning reminder is off", Toast.LENGTH_LONG).show();
+        } else if (Reminder.allowed(this)) {
+            Toast.makeText(this, "Reminder every day around " + clockTime(minute), Toast.LENGTH_LONG).show();
+        } else if (Build.VERSION.SDK_INT >= 33) {
+            requestPermissions(new String[] {Manifest.permission.POST_NOTIFICATIONS}, NOTIFY);
+        } else {
+            reminderBlocked();
+        }
+    }
+
+    @Override public void onRequestPermissionsResult(int request, String[] permissions, int[] results) {
+        super.onRequestPermissionsResult(request, permissions, results);
+        if (request != NOTIFY) return;
+        if (results.length > 0 && results[0] == PackageManager.PERMISSION_GRANTED) setReminder(settings.reminder());
+        else reminderBlocked();
+    }
+
+    private void reminderBlocked() {
+        settings.setReminder(-1);
+        Reminder.schedule(this);
+        message("Reminder is off", "Notifications are blocked for this app. Allow them in your phone's "
+                + "settings under Apps, MOFA Work, Notifications. Then set the reminder again.");
+    }
+
     // ---- Backup ----
 
-    private void showBackup() {
+    private void showMore() {
+        int minute = settings.reminder();
+        String reminder = "Morning reminder: " + (minute < 0 ? "off"
+                : clockTime(minute) + (Reminder.allowed(this) ? "" : " (blocked in phone settings)"));
         new AlertDialog.Builder(this)
-                .setTitle("Backup")
-                .setItems(new String[] {"Export everything to a file", "Restore from a file"}, (d, which) -> {
-                    if (which == 0) startExport();
+                .setTitle("More")
+                .setItems(new String[] {reminder, "Export everything to a file", "Restore from a file"}, (d, which) -> {
+                    if (which == 0) pickReminder();
+                    else if (which == 1) startExport();
                     else startRestore();
                 })
                 .setNegativeButton("Cancel", null)
                 .show();
+    }
+
+    private void backupCard() {
+        LinearLayout card = card(false);
+        LocalDate last = settings.lastBackup();
+        card.addView(text("Time to back up", 18, R.color.text, true));
+        card.addView(text(last == null ? "You have not made a backup in the last " + Settings.BACKUP_DAYS + " days."
+                : "Your last backup was on " + shortDate(last) + ".", 15, R.color.muted, false));
+        LinearLayout buttons = row();
+        buttons.addView(link("Export now", 16, R.color.accent, v -> startExport()), new LinearLayout.LayoutParams(0, dp(48), 1));
+        buttons.addView(link("Remind me tomorrow", 16, R.color.accent, v -> {
+            settings.snoozeBackup(today.plusDays(1));
+            refresh();
+        }), new LinearLayout.LayoutParams(WRAP, dp(48)));
+        card.addView(buttons);
+        content.addView(card, cardParams());
     }
 
     private void startExport() {
@@ -501,6 +630,8 @@ public class MainActivity extends Activity {
             message("Backup not saved", "The file could not be written. Try another folder.");
             return;
         }
+        settings.backedUp(today);
+        refresh();
         Toast.makeText(this, "Backup saved: " + contents(all, works), Toast.LENGTH_LONG).show();
     }
 
@@ -521,6 +652,7 @@ public class MainActivity extends Activity {
                 .setMessage("The backup has " + contents(found.projects, found.works) + ".\n\n" + effect)
                 .setPositiveButton("Restore", (d, w) -> {
                     store.replaceAll(found.projects, found.works);
+                    work.openId = 0;
                     refresh();
                     Toast.makeText(this, "Restored " + contents(found.projects, found.works), Toast.LENGTH_LONG).show();
                 })
@@ -595,6 +727,18 @@ public class MainActivity extends Activity {
         LinearLayout l = new LinearLayout(this);
         l.setGravity(Gravity.CENTER_VERTICAL);
         return l;
+    }
+
+    TextView link(String label, int sp, int color, View.OnClickListener go) {
+        TextView t = text(label, sp, color, true);
+        t.setGravity(Gravity.CENTER_VERTICAL);
+        t.setOnClickListener(go);
+        return t;
+    }
+
+    void showKeyboard(EditText field) {
+        field.requestFocus();
+        field.post(() -> getSystemService(InputMethodManager.class).showSoftInput(field, 0));
     }
 
     TextView text(String s, int sp, int color, boolean bold) {
